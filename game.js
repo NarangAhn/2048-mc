@@ -6,6 +6,10 @@
   var MOVE_MS = 110;
   var STORAGE_BEST = 'game2048.best';
   var STORAGE_STATE = 'game2048.state';
+  var STORAGE_RECORDS = 'game2048.records';
+  var STORAGE_NAME = 'game2048.name';
+  var TOP_N = 10;
+  var API_URL = (window.LEADERBOARD_URL || '').trim();
 
   var tilesEl = document.getElementById('tiles');
   var boardEl = document.getElementById('board');
@@ -16,6 +20,15 @@
   var overlaySub = document.getElementById('overlay-sub');
   var keepGoingBtn = document.getElementById('keep-going');
   var undoBtn = document.getElementById('undo');
+  var recordForm = document.getElementById('record-form');
+  var recordName = document.getElementById('record-name');
+  var recordDate = document.getElementById('record-date');
+  var recordSave = document.getElementById('record-save');
+  var recordMsg = document.getElementById('record-msg');
+  var rankingEl = document.getElementById('ranking');
+  var rankList = document.getElementById('rank-list');
+  var rankStatus = document.getElementById('rank-status');
+  var rankSource = document.getElementById('rank-source');
 
   var grid;           // grid[r][c] = tile object or null
   var score = 0;
@@ -27,6 +40,7 @@
   var history = null; // one-step undo snapshot
   var busy = false;   // true while a move animation runs
   var tileEls = {};   // id -> DOM element
+  var recordDone = false; // this game's score was already saved to the ranking
 
   // ---------- Storage (safe in private mode) ----------
   function load(key) {
@@ -88,7 +102,9 @@
   }
 
   function saveState() {
-    save(STORAGE_STATE, JSON.stringify(snapshot()));
+    var s = snapshot();
+    s.recordDone = recordDone;
+    save(STORAGE_STATE, JSON.stringify(s));
   }
 
   // ---------- Game flow ----------
@@ -99,6 +115,7 @@
     keepPlaying = false;
     over = false;
     history = null;
+    recordDone = false;
     clearTiles();
     addRandomTile();
     addRandomTile();
@@ -213,6 +230,7 @@
     } else if (over) {
       setTimeout(function () {
         showOverlay('게임 오버', '최종 점수 ' + score.toLocaleString() + '점', false);
+        maybeOfferRecord();
       }, MOVE_MS + 250);
     }
   }
@@ -303,7 +321,188 @@
 
   function hideOverlay() {
     overlayEl.hidden = true;
+    recordForm.hidden = true;
   }
+
+  // ---------- Ranking (Google Sheet or this device) ----------
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  function sortRecords(list) {
+    // highest score first; equal scores keep the earlier record first
+    return list
+      .map(function (r, i) { return { r: r, i: i }; })
+      .sort(function (a, b) { return (b.r.score - a.r.score) || (a.i - b.i); })
+      .map(function (x) { return x.r; });
+  }
+
+  function cleanRecords(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (r) {
+      return r && typeof r.name === 'string' && isFinite(Number(r.score));
+    }).map(function (r) {
+      return { date: String(r.date || ''), name: r.name, score: Number(r.score) };
+    });
+  }
+
+  function localRecords() {
+    var list;
+    try { list = JSON.parse(load(STORAGE_RECORDS)); } catch (e) { list = null; }
+    return sortRecords(cleanRecords(list));
+  }
+
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var t = setTimeout(function () { reject(new Error('timeout')); }, ms);
+      promise.then(function (v) { clearTimeout(t); resolve(v); },
+                   function (e) { clearTimeout(t); reject(e); });
+    });
+  }
+
+  function parseResponse(res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json().then(function (data) {
+      if (!data || data.ok !== true) throw new Error((data && data.error) || 'server error');
+      return sortRecords(cleanRecords(data.records)).slice(0, TOP_N);
+    });
+  }
+
+  var cachedRecords = null;
+
+  function fetchRecords() {
+    if (!API_URL) {
+      cachedRecords = localRecords().slice(0, TOP_N);
+      return Promise.resolve(cachedRecords);
+    }
+    var url = API_URL + (API_URL.indexOf('?') < 0 ? '?' : '&') + 'limit=' + TOP_N + '&t=' + Date.now();
+    return withTimeout(fetch(url, { method: 'GET', cache: 'no-store' }), 12000)
+      .then(parseResponse)
+      .then(function (list) { cachedRecords = list; return list; });
+  }
+
+  function submitRecord(name, value) {
+    var rec = { date: today(), name: name, score: value };
+    if (!API_URL) {
+      var all = localRecords();
+      all.push(rec);
+      all = sortRecords(all).slice(0, 100);
+      save(STORAGE_RECORDS, JSON.stringify(all));
+      cachedRecords = all.slice(0, TOP_N);
+      return Promise.resolve({ records: cachedRecords, entry: rec });
+    }
+    // text/plain keeps this a "simple" request that Google Apps Script accepts
+    return withTimeout(fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ name: name, score: value })
+    }), 15000)
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json().then(function (data) {
+          if (!data || data.ok !== true) throw new Error((data && data.error) || 'server error');
+          var list = sortRecords(cleanRecords(data.records)).slice(0, TOP_N);
+          cachedRecords = list;
+          var entry = data.entry ? { date: String(data.entry.date), name: String(data.entry.name), score: Number(data.entry.score) } : rec;
+          return { records: list, entry: entry };
+        });
+      });
+  }
+
+  function qualifies(list, value) {
+    if (value <= 0) return false;
+    if (!list) return true; // couldn't load the ranking: still let the player save
+    if (list.length < TOP_N) return true;
+    return value > list[list.length - 1].score;
+  }
+
+  function maybeOfferRecord() {
+    if (recordDone || score <= 0) return;
+    var value = score;
+    fetchRecords().then(null, function () { return null; }).then(function (list) {
+      if (!over || score !== value || recordDone) return; // game changed meanwhile
+      if (!qualifies(list, value)) return;
+      recordDate.textContent = today();
+      recordName.value = load(STORAGE_NAME) || '';
+      recordMsg.textContent = '';
+      recordMsg.className = 'record-msg';
+      recordSave.disabled = false;
+      recordForm.hidden = false;
+    });
+  }
+
+  recordForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var name = recordName.value.replace(/\s+/g, ' ').trim().slice(0, 12);
+    if (!name) {
+      recordMsg.textContent = '이름을 입력해 주세요';
+      recordMsg.className = 'record-msg error';
+      return;
+    }
+    recordSave.disabled = true;
+    recordMsg.textContent = '저장 중…';
+    recordMsg.className = 'record-msg';
+    recordName.blur();
+    var value = score;
+    submitRecord(name, value).then(function (result) {
+      recordDone = true;
+      save(STORAGE_NAME, name);
+      saveState();
+      recordForm.hidden = true;
+      openRanking(result.records, result.entry);
+    }, function () {
+      recordSave.disabled = false;
+      recordMsg.textContent = '저장 실패 · 인터넷 연결을 확인하고 다시 눌러 주세요';
+      recordMsg.className = 'record-msg error';
+    });
+  });
+
+  function renderRanking(list, highlight) {
+    rankList.innerHTML = '';
+    var marked = false;
+    list.forEach(function (r, i) {
+      var li = document.createElement('li');
+      var isMe = !marked && highlight && r.name === highlight.name && r.score === highlight.score && r.date === highlight.date;
+      if (isMe) { li.className = 'me'; marked = true; }
+      var medal = ['🥇', '🥈', '🥉'][i];
+      [
+        ['rank-no', medal || String(i + 1)],
+        ['rank-date', r.date],
+        ['rank-name', r.name],
+        ['rank-score', r.score.toLocaleString()]
+      ].forEach(function (cell) {
+        var span = document.createElement('span');
+        span.className = cell[0];
+        span.textContent = cell[1];
+        li.appendChild(span);
+      });
+      rankList.appendChild(li);
+    });
+    rankStatus.textContent = list.length ? '' : '아직 기록이 없어요. 첫 번째 주인공이 되어 보세요!';
+    var meEl = rankList.querySelector('.me');
+    if (meEl && meEl.scrollIntoView) meEl.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openRanking(list, highlight) {
+    rankingEl.hidden = false;
+    rankSource.textContent = API_URL ? '구글 시트에 저장된 전체 기록 · 상위 ' + TOP_N + '명' : '이 기기에만 저장된 기록 · 상위 ' + TOP_N + '명';
+    if (list) { renderRanking(list, highlight); return; }
+    rankList.innerHTML = '';
+    rankStatus.textContent = '불러오는 중…';
+    fetchRecords().then(function (l) {
+      if (!rankingEl.hidden) renderRanking(l, null);
+    }, function () {
+      if (!rankingEl.hidden) rankStatus.textContent = '순위표를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.';
+    });
+  }
+
+  function closeRanking() { rankingEl.hidden = true; }
+
+  document.getElementById('open-ranking').addEventListener('click', function () { openRanking(null, null); });
+  document.getElementById('ranking-close').addEventListener('click', closeRanking);
+  rankingEl.addEventListener('click', function (e) { if (e.target === rankingEl) closeRanking(); });
 
   // ---------- Input: touch ----------
   var startX = 0, startY = 0, tracking = false;
@@ -347,6 +546,7 @@
 
   // Prevent iOS page scrolling elsewhere on the screen while playing
   document.addEventListener('touchmove', function (e) {
+    if (e.target.closest && e.target.closest('.scrollable')) return; // allow ranking list scroll
     if (e.touches.length === 1) e.preventDefault();
   }, { passive: false });
 
@@ -357,6 +557,8 @@
   };
   document.addEventListener('keydown', function (e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!rankingEl.hidden) { if (e.key === 'Escape') closeRanking(); return; }
+    if (e.target && e.target.tagName === 'INPUT') return; // typing a name
     if (KEYS.hasOwnProperty(e.key)) {
       e.preventDefault();
       move(KEYS[e.key]);
@@ -381,6 +583,7 @@
 
   if (saved && Array.isArray(saved.cells) && saved.cells.length === SIZE) {
     restore(saved);
+    recordDone = !!saved.recordDone;
     render();
     if (!movesAvailable()) { over = true; checkEnd(); }
     else if (won && !keepPlaying) checkEnd();
@@ -392,7 +595,7 @@
   window.__game2048 = {
     move: move,
     newGame: newGame,
-    getState: function () { return { cells: snapshot().cells, score: score, over: over, won: won }; },
-    setCells: function (cells, s) { restore({ cells: cells, score: s || 0 }); history = null; clearTiles(); hideOverlay(); render(); }
+    getState: function () { return { cells: snapshot().cells, score: score, over: over, won: won, recordDone: recordDone }; },
+    setCells: function (cells, s) { restore({ cells: cells, score: s || 0 }); history = null; recordDone = false; clearTiles(); hideOverlay(); render(); }
   };
 })();
