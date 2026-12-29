@@ -37,16 +37,14 @@ def _download(batch: list[str], start, end) -> dict[str, pd.DataFrame]:
 def _complete(df: pd.DataFrame, target: pd.Timestamp, official) -> pd.DataFrame:
     """빈 종가를 정리한다.
 
-    Yahoo는 현지 자정이 지나면 한동안 직전 거래일의 종가만 비워 보낸다. 거래량이 같고
+    Yahoo는 현지 자정이 지나면 한동안 직전 거래일의 종가만 비워 보낸다.
     고가~저가 안에 있는 공식 종가가 있을 때만 그 값으로 채우고 표시를 남긴다.
     """
     filled = False
     if official and target in df.index and pd.isna(df.at[target, "Close"]):
-        close, volume = official
-        row = df.loc[target]
-        if row["Low"] <= close <= row["High"] and abs(row["Volume"] - volume) <= volume * 0.01:
+        if df.at[target, "Low"] <= official <= df.at[target, "High"]:
             df = df.copy()
-            df.loc[target, ["Close", "Adj Close"]] = close
+            df.loc[target, ["Close", "Adj Close"]] = official
             filled = True
     df = df.dropna(subset=["Close", "Adj Close"])
     df.attrs["filled"] = filled

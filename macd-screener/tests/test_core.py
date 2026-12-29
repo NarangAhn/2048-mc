@@ -122,7 +122,7 @@ def test_fetch_retries_only_missing():
 
 
 @pytest.mark.parametrize("official,filled", [
-    ((100., 1000.), True), ((200., 1000.), False), ((100., 500.), False), (None, False)])
+    (100., True), (200., False), (None, False)])
 def test_blank_close_is_filled_only_when_official_data_agrees(official, filled):
     t = T("2026-12-29")
     df = pd.DataFrame({"High": [101., 101.], "Low": [99., 99.], "Close": [100., np.nan],

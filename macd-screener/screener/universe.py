@@ -54,17 +54,21 @@ def _http(url, **params) -> bytes:
     return _retry(get)
 
 
-def git_file(repo: str, path: str) -> tuple[bytes, pd.Timestamp]:
-    """공개 GitHub 저장소에서 파일 하나와 저장소 최종 갱신일을 가져온다."""
+def git_file(repo: str, path: str, since: pd.Timestamp | None = None):
+    """공개 GitHub 저장소에서 (파일 내용, 갱신 시각 UTC)를 가져온다.
+
+    since를 주면 그날 이후의 기록까지 받아 '그 파일이' 마지막으로 바뀐 시각을 구한다.
+    """
+    depth = f"--shallow-since={since:%Y-%m-%d}T00:00:00Z" if since is not None else "--depth=1"
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     def get():
         with tempfile.TemporaryDirectory() as d:
             run = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True,
                                             timeout=120, env=env).stdout
-            run("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", repo, d)
-            day = run("-C", d, "log", "-1", "--format=%cs").decode().strip()
-            return run("-C", d, "show", f"HEAD:{path}"), pd.Timestamp(day)
+            run("clone", "-q", depth, "--filter=blob:none", "--no-checkout", repo, d)
+            when = run("-C", d, "log", "-1", "--format=%cI", "--", path).decode().strip()
+            return run("-C", d, "show", f"HEAD:{path}"), pd.Timestamp(when).tz_convert("UTC")
     return _retry(get)
 
 
@@ -103,24 +107,29 @@ def load_kospi200(target):
     raise error
 
 
-def krx_official(target) -> dict[str, tuple[float, float]]:
-    """{야후 티커: (KRX 공식 종가, 거래량)}. 대조·보완용이라 실패해도 계속한다."""
+def krx_official(target) -> dict[str, float]:
+    """{야후 티커: KRX 공식 종가}. 대조·보완용이라 실패해도 계속한다.
+
+    이 자료는 장중에도 갱신되므로, 마감 후에 저장된 파일일 때만 공식 종가로 인정한다.
+    """
     try:
-        raw, _ = git_file(KRX_REPO, f"data/listing/krx/{target:%Y-%m-%d}.csv")
+        raw, when = git_file(KRX_REPO, f"data/listing/krx/{target:%Y-%m-%d}.csv",
+                             since=target - pd.Timedelta(days=1))
+        if when < mc.close_time("KR", target) + pd.Timedelta(minutes=c.CLOSE_BUFFER_MIN):
+            log.info("KRX 대조 자료가 아직 장중 값이라 사용하지 않습니다")
+            return {}
         t = pd.read_csv(io.BytesIO(raw), dtype={"Code": str}, encoding="utf-8-sig")
-        return {yahoo_symbol(k, "KR"): (float(p), float(v))
-                for k, p, v in zip(t["Code"], t["Close"], t["Volume"])}
+        return {yahoo_symbol(k, "KR"): float(p) for k, p in zip(t["Code"], t["Close"])}
     except Exception as e:
         log.warning("KRX 종가 대조 자료를 받지 못했습니다: %s", type(e).__name__)
         return {}
 
 
-def compare_close(close: float, official: tuple | None, filled=False) -> str:
+def compare_close(close: float, official: float | None, filled=False) -> str:
     if filled:
         return "KRX 종가로 보완"
     if official is None:
         return "미확인"
-    official = official[0]
     return "일치" if abs(close - official) < 0.5 else f"불일치(KRX {official:,.0f})"
 
 
@@ -129,7 +138,7 @@ def load_sp500():
     raw, as_of = git_file(SP_REPO, "data/constituents.csv")
     t = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
     df = pd.DataFrame({"ticker": t["Symbol"].str.strip(), "name": t["Security"].str.strip()})
-    return _checked(df, 495, 510), as_of
+    return _checked(df, 495, 510), as_of.tz_localize(None).normalize()
 
 
 def is_common(name: str) -> bool:
@@ -165,7 +174,9 @@ def nasdaq_official_list():
 
 def load_nasdaq_candidates(target):
     """(시총 상위 후보, 목록 설명, 시총 원자료 기준일)"""
-    raw, cap_day = git_file(NASDAQ_REPO, "nasdaq/nasdaq_full_tickers.json")
+    raw, when = git_file(NASDAQ_REPO, "nasdaq/nasdaq_full_tickers.json")
+    # 미국 자정 직후에 만들어지는 파일이므로 뉴욕 날짜로 바꿔 직전 종가에 맞춘다
+    cap_day = when.tz_convert("America/New_York").tz_localize(None).normalize()
     if (target - cap_day).days > MAX_CAP_AGE_DAYS:
         raise ValueError(f"시가총액 원자료가 오래됨({cap_day:%Y-%m-%d})")
     caps = pd.DataFrame(json.loads(raw))

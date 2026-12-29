@@ -41,11 +41,12 @@ def test_nasdaq_list_and_bot_page():
 def test_candidates_with_and_without_official_list(monkeypatch, official):
     rows = [{"symbol": "AAA", "name": "Aaa Inc. Common Stock", "marketCap": "5"},
             {"symbol": "PPP", "name": "Aaa Preferred Stock", "marketCap": "9"}]
-    monkeypatch.setattr(u, "git_file", lambda *a: (json.dumps(rows).encode(), T("2026-12-17")))
+    monkeypatch.setattr(u, "git_file", lambda *a: (json.dumps(rows).encode(), T("2026-12-18T00:19Z")))
     monkeypatch.setattr(u, "nasdaq_official_list", lambda: u.parse_nasdaq_list(LIST) if official else None)
     monkeypatch.setattr(u.c, "NASDAQ_TOP_N", 1)
-    df, label, _ = u.load_nasdaq_candidates(T("2026-12-28"))
+    df, label, cap_day = u.load_nasdaq_candidates(T("2026-12-28"))
     assert list(df.ticker) == ["AAA"] and ("공식" in label) is official
+    assert cap_day == T("2026-12-17")
     with pytest.raises(ValueError):
         u.load_nasdaq_candidates(T("2027-03-01"))      # 시총 자료가 너무 오래됨
 
@@ -67,8 +68,8 @@ def test_combine_removes_duplicates():
 
 
 def test_compare_close():
-    assert u.compare_close(100, (100, 1)) == "일치"
-    assert u.compare_close(100, (110, 1)).startswith("불일치")
+    assert u.compare_close(100, 100) == "일치"
+    assert u.compare_close(100, 110).startswith("불일치")
     assert u.compare_close(100, None) == "미확인"
 
 
@@ -85,3 +86,10 @@ def test_missing_index_is_shown():
     r = Report("US", T("2026-12-28"), "ok", False,
                sources=[u._source("NASDAQ 상위 300", 0, "-", "-", "미확보")])
     assert "일부 지수 누락" in r.subject and "부분 결과" in r.headline
+
+
+@pytest.mark.parametrize("saved,used", [("2026-12-29T14:54+09:00", False), ("2026-12-29T23:32+09:00", True)])
+def test_intraday_krx_file_is_not_treated_as_official(monkeypatch, saved, used):
+    raw = b"Code,Close\n005930,181100\n"
+    monkeypatch.setattr(u, "git_file", lambda *a, **k: (raw, T(saved).tz_convert("UTC")))
+    assert u.krx_official(T("2026-12-29")) == ({"005930.KS": 181100.0} if used else {})
