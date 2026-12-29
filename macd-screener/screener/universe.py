@@ -103,20 +103,24 @@ def load_kospi200(target):
     raise error
 
 
-def krx_official_close(target) -> dict[str, float]:
-    """KRX 공식 종가(FinanceDataReader 프로젝트의 공개 캐시). 대조용이라 실패해도 계속한다."""
+def krx_official(target) -> dict[str, tuple[float, float]]:
+    """{야후 티커: (KRX 공식 종가, 거래량)}. 대조·보완용이라 실패해도 계속한다."""
     try:
         raw, _ = git_file(KRX_REPO, f"data/listing/krx/{target:%Y-%m-%d}.csv")
         t = pd.read_csv(io.BytesIO(raw), dtype={"Code": str}, encoding="utf-8-sig")
-        return dict(zip(t["Code"], t["Close"].astype(float)))
+        return {yahoo_symbol(k, "KR"): (float(p), float(v))
+                for k, p, v in zip(t["Code"], t["Close"], t["Volume"])}
     except Exception as e:
         log.warning("KRX 종가 대조 자료를 받지 못했습니다: %s", type(e).__name__)
         return {}
 
 
-def compare_close(close: float, official: float | None) -> str:
+def compare_close(close: float, official: tuple | None, filled=False) -> str:
+    if filled:
+        return "KRX 종가로 보완"
     if official is None:
         return "미확인"
+    official = official[0]
     return "일치" if abs(close - official) < 0.5 else f"불일치(KRX {official:,.0f})"
 
 

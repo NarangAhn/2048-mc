@@ -10,7 +10,7 @@ T = pd.Timestamp
 
 def frame(close, index):
     close = pd.Series(close, index=index, dtype=float)
-    return pd.DataFrame({"High": close, "Close": close, "Adj Close": close, "Volume": 100.0})
+    return pd.DataFrame({"High": close, "Low": close, "Close": close, "Adj Close": close, "Volume": 100.0})
 
 
 def walk(market="US", target="2026-12-28", years=5, seed=1):
@@ -119,3 +119,14 @@ def test_fetch_retries_only_missing():
 
     got = prices.fetch(["A", "B"], t, download=fake, sleep=lambda s: None)
     assert calls == [["A", "B"], ["A", "B"], ["B"]] and set(got) == {"A", "B"}
+
+
+@pytest.mark.parametrize("official,filled", [
+    ((100., 1000.), True), ((200., 1000.), False), ((100., 500.), False), (None, False)])
+def test_blank_close_is_filled_only_when_official_data_agrees(official, filled):
+    t = T("2026-12-29")
+    df = pd.DataFrame({"High": [101., 101.], "Low": [99., 99.], "Close": [100., np.nan],
+                       "Adj Close": [100., np.nan], "Volume": [1000., 1000.]},
+                      index=[T("2026-12-28"), t])
+    got = prices.fetch(["A"], t, {"A": official}, download=lambda *a: {"A": df}, sleep=lambda s: None)
+    assert (got["A"].index[-1] == t) is filled and got["A"].attrs["filled"] is filled

@@ -67,8 +67,8 @@ def test_combine_removes_duplicates():
 
 
 def test_compare_close():
-    assert u.compare_close(100, 100) == "일치"
-    assert u.compare_close(100, 110).startswith("불일치")
+    assert u.compare_close(100, (100, 1)) == "일치"
+    assert u.compare_close(100, (110, 1)).startswith("불일치")
     assert u.compare_close(100, None) == "미확인"
 
 

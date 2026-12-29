@@ -32,8 +32,8 @@ def smoke(market, target) -> tuple[bool, Report]:
     from .indicators import to_weekly
     u = pd.DataFrame([{"ticker": t, "yahoo": universe.yahoo_symbol(t, market), "name": n,
                        "index_name": "시험용"} for t, n in c.SMOKE_TICKERS[market]])
-    data = prices.fetch(list(u.yahoo), target)
-    official = universe.krx_official_close(target) if market == "KR" else {}
+    official = universe.krx_official(target) if market == "KR" else {}
+    data = prices.fetch(list(u.yahoo), target, official)
     hits, unverified, done = screen.run(u, data, market, target)
     ok = len(done) == len(u)
     for row in u.itertuples():
@@ -49,7 +49,8 @@ def smoke(market, target) -> tuple[bool, Report]:
         ok &= same
         log.info("%s: 일봉 %d개, 주봉 %d개, 계산 대조 %s, 종가 대조 %s", row.ticker, len(adj),
                  len(to_weekly(adj)), "일치" if same else "불일치",
-                 universe.compare_close(r["종가"], official.get(row.ticker)))
+                 compare(r["종가"], row.yahoo, official, data)
+                 if market == "KR" else "해당 없음")
     for x in unverified:
         log.error("%s: %s", x["티커"], x["사유"])
     rep = Report(market, target, "ok", mc.is_week_final(market, target), hits, unverified,
@@ -57,12 +58,19 @@ def smoke(market, target) -> tuple[bool, Report]:
                  notes=["5개 종목만 사용한 테스트 결과입니다."])
     for h in hits:
         h["검색 완성도(%)"] = rep.completeness
-        h["종가 대조"] = universe.compare_close(h["종가"], official.get(h["티커"]))
+        h["종가 대조"] = (compare(h["종가"], universe.yahoo_symbol(h["티커"], market), official, data)
+                       if market == "KR" else "해당 없음")
     return ok, rep
 
 
+def compare(close, yahoo, official, data) -> str:
+    return universe.compare_close(close, official.get(yahoo), data[yahoo].attrs.get("filled"))
+
+
 def full(market, target, wait) -> Report:
-    uni, data, sources, lost = universe.load(market, target, lambda t: prices.fetch(t, target))
+    official = universe.krx_official(target) if market == "KR" else {}
+    uni, data, sources, lost = universe.load(
+        market, target, lambda t: prices.fetch(t, target, official))
     expected = len(uni) + lost
     week_final = mc.is_week_final(market, target)
     notes = [f"{s['지수']} 구성종목을 확보하지 못해 검색에서 빠졌습니다."
@@ -78,7 +86,9 @@ def full(market, target, wait) -> Report:
             break
         log.warning("기준일 데이터가 아직 부족합니다. %d초 뒤 다시 확인합니다", DATA_WAIT_SEC)
         time.sleep(DATA_WAIT_SEC)
-        data.update(prices.fetch(stale, target))
+        if market == "KR":
+            official = universe.krx_official(target)
+        data.update(prices.fetch(stale, target, official))
     fresh = sum(t in data and data[t].index[-1] >= target for t in tickers) / len(tickers)
     hits, unverified, done = screen.run(uni, data, market, target)
     rep = Report(market, target, "ok", week_final, hits, unverified, sources,
@@ -87,15 +97,15 @@ def full(market, target, wait) -> Report:
         rep.status, rep.hits = "no_data", []
         rep.notes.append(f"기준일 데이터가 있는 종목이 {fresh:.0%}뿐이라 결과를 내지 않았습니다.")
         return rep
-    official = universe.krx_official_close(target) if market == "KR" else {}
     if market == "KR":
-        res = [universe.compare_close(done[u.yahoo]["종가"], official.get(u.ticker))
+        res = [compare(done[u.yahoo]["종가"], u.yahoo, official, data)
                for u in uni.itertuples() if u.yahoo in done]
         rep.notes.append(f"KRX 종가 대조: 일치 {res.count('일치')}, 불일치 "
-                         f"{sum(x.startswith('불일치') for x in res)}, 미확인 {res.count('미확인')}")
+                         f"{sum(x.startswith('불일치') for x in res)}, 미확인 {res.count('미확인')}, "
+                         f"KRX 종가로 보완 {res.count('KRX 종가로 보완')}")
     for h in rep.hits:
         h["검색 완성도(%)"] = rep.completeness
-        h["종가 대조"] = (universe.compare_close(h["종가"], official.get(h["티커"]))
+        h["종가 대조"] = (compare(h["종가"], universe.yahoo_symbol(h["티커"], market), official, data)
                        if market == "KR" else "해당 없음")
     return rep
 
