@@ -1,0 +1,38 @@
+# 코드를 고칠 때마다 자동 검사: 단위 테스트 -> 실제 5종목 -> 전체 종목(메일은 보내지 않음)
+name: MACD 테스트
+
+on:
+  push:
+    paths: ["macd-screener/**.py", "macd-screener/requirements*.txt", ".github/workflows/macd-*.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        market: [KR, US]
+    defaults:
+      run:
+        working-directory: macd-screener
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: macd-screener/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: 단위 테스트
+        run: python -m pytest -q
+      - name: 실제 5종목
+        run: python -m screener.main --market ${{ matrix.market }} --mode smoke
+      - name: 전체 종목
+        run: python -m screener.main --market ${{ matrix.market }} --mode full

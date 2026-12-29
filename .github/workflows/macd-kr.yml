@@ -1,0 +1,38 @@
+name: MACD 국내
+
+on:
+  schedule:
+    - cron: "30 16 * * 1-5" # 한국시간 월~금 오후 4시 30분
+      timezone: "Asia/Seoul"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "검색 범위 (smoke = 5종목 테스트, full = 전체)"
+        type: choice
+        options: [smoke, full]
+        default: smoke
+      email:
+        description: "이메일 보내기"
+        type: boolean
+        default: true
+      force:
+        description: "이미 보낸 거래일도 다시 보내기"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  screen:
+    uses: ./.github/workflows/macd-run.yml
+    with:
+      market: KR
+      mode: ${{ github.event_name == 'schedule' && 'full' || inputs.mode }}
+      email: ${{ github.event_name == 'schedule' || inputs.email }}
+      force: ${{ github.event_name != 'schedule' && inputs.force }}
+      scheduled: ${{ github.event_name == 'schedule' }}
+    secrets:
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}

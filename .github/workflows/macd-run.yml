@@ -1,0 +1,75 @@
+# 국내/미국 워크플로가 함께 쓰는 공통 작업. 직접 실행하지 않습니다.
+name: MACD 공통 작업
+
+on:
+  workflow_call:
+    inputs:
+      market: { type: string, required: true }
+      mode: { type: string, default: full }
+      email: { type: boolean, default: true }
+      force: { type: boolean, default: false }
+      scheduled: { type: boolean, default: false }
+    secrets:
+      SMTP_USER: { required: false }
+      SMTP_PASSWORD: { required: false }
+      MAIL_TO: { required: false }
+
+permissions:
+  contents: write # 발송 기록을 macd-state 브랜치에 저장하는 데 필요
+
+concurrency:
+  group: macd-${{ inputs.market }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: macd-screener
+    env:
+      MARKET: ${{ inputs.market }}
+      EMAIL: ${{ inputs.email && '--email' || '' }}
+      FORCE: ${{ inputs.force && '--force' || '' }}
+      SCHEDULED: ${{ inputs.scheduled && '--scheduled' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: macd-screener/requirements.txt
+      - run: pip install -r requirements.txt
+
+      - name: 5종목 테스트 (메일도 확인)
+        if: inputs.mode == 'smoke'
+        run: python -m screener.main --market "$MARKET" --mode smoke $EMAIL
+        env: &mail
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: 전체 검색 전 5종목 점검
+        if: inputs.mode == 'full' && !inputs.scheduled
+        run: python -m screener.main --market "$MARKET" --mode smoke
+
+      - name: 전체 종목 검색
+        if: inputs.mode == 'full'
+        run: python -m screener.main --market "$MARKET" --mode full $EMAIL $FORCE $SCHEDULED
+        env: *mail
+
+      # 공개 저장소에서는 첨부파일을 누구나 받을 수 있으므로 비공개 저장소에서만 올립니다.
+      - name: 결과 파일 보관
+        if: always() && github.event.repository.private == true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macd-${{ inputs.market }}-${{ github.run_id }}
+          path: macd-screener/output/
+          retention-days: 30
+          if-no-files-found: ignore

@@ -1,0 +1,12 @@
+# 비밀정보
+.env
+.env.*
+*.pem
+*.key
+# 실행 결과와 임시 파일
+output/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
